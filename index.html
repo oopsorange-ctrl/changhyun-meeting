@@ -60,6 +60,12 @@
   .board-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; }
   .board-header h2 { font-size: 15px; font-weight: 700; }
   .print-btn { background: #f5f5f5; border: 1px solid #e5e5e5; padding: 6px 13px; border-radius: 8px; font-size: 13px; cursor: pointer; }
+  /* 주간 업무 캘린더 상단 도구(보기 주수 선택 + 인쇄): 기존 인쇄 버튼의 150% 크기 */
+  .cal-tools { display: flex; align-items: stretch; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+  .print-btn.cal-big { font-size: 19.5px; padding: 9px 19.5px; border-radius: 12px; font-family: inherit; color: inherit; line-height: 1.2; }
+  select.print-btn.cal-big { padding-right: 12px; }
+  .cal-week-block { margin-bottom: 18px; }
+  .cal-week-title { font-size: 14px; font-weight: 700; color: #1a56db; margin: 0 0 8px 2px; }
   .board-table { width: 100%; border-collapse: collapse; background: var(--surface); border-radius: 16px; overflow: hidden; border: 1px solid var(--grey200); margin-bottom: 20px; }
   .board-table th { text-align: left; padding: 12px 16px; background: var(--grey50); color: var(--grey600); font-size: 13px; font-weight: 700; border-bottom: 1px solid var(--grey200); }
   .board-table td { padding: 12px 16px; border-bottom: 1px solid var(--grey100); vertical-align: top; font-size: 15px; }
@@ -284,6 +290,8 @@
   .version-bar { text-align: center; padding: 24px 0 16px; font-size: 12px; color: #ccc; }
   .version-bar span { background: #f0f0f0; color: #aaa; padding: 4px 12px; border-radius: 20px; font-weight: 600; }
   @media print { .tabs,.dept-grid,.overlay,.header p,.print-btn,.week-selector,.version-bar { display: none !important; } }
+  @media print { .cal-week-block { break-inside: avoid; page-break-inside: avoid; margin-bottom: 10px; } .cal-wrap { overflow: visible; } .cal-grid { min-width: 0; } }
+  @media print { body.cal-multi .cal-cell { min-height: 56px; padding: 4px 4px; } body.cal-multi .cal-event { font-size: 9.5px; padding: 2px 4px; margin-bottom: 2px; } body.cal-multi .cal-head { padding: 5px 4px; } }
 </style>
 </head>
 <body>
@@ -326,7 +334,7 @@
   </div>
 
   <div id="section-daily" style="display:none">
-    <div class="board-header"><div><h2>주간 업무 캘린더</h2></div><button class="print-btn" onclick="window.print()">🖨️ 인쇄</button></div>
+    <div class="board-header"><div><h2>주간 업무 캘린더</h2></div><div class="cal-tools"><select id="calSpanSel" class="print-btn cal-big" onchange="window.setCalSpan(this.value)" aria-label="주차 보기"><option value="1">1주 보기</option><option value="2">2주간 보기</option><option value="3">3주간 보기</option></select><button class="print-btn cal-big" onclick="window.print()">🖨️ 인쇄</button></div></div>
     <div id="dailyContent"><div class="loading"><div class="spinner"></div></div></div>
   </div>
 
@@ -436,7 +444,7 @@
     </div>
   </div>
 
-<div class="version-bar"><span>🛠 v25 · 2026.10 · 창현고 업무 소통방 시스템</span></div>
+<div class="version-bar"><span>🛠 v26 · 2026.12 · 창현고 업무 소통방 시스템 by NJ</span></div>
 
 <script type="module">
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
@@ -470,6 +478,14 @@ const DEPTS = [
 const AGORA_ID = 'agora';
 const DAY_KO = ['일','월','화','수','목','금','토'];
 
+/* 일요일 날짜로 주차 key/label 계산 (수요일 기준) */
+function weekInfoFromSun(sun) {
+  const wed = new Date(sun); wed.setDate(sun.getDate()+3);
+  const m  = wed.getMonth()+1;
+  const wn = Math.ceil(wed.getDate()/7);
+  const yr = wed.getFullYear();
+  return { key: `week_${yr}_${String(m).padStart(2,'0')}_w${wn}`, label: `${m}월 ${wn}주차` };
+}
 function getWeekOptions() {
   const today = new Date();
   // 과거4주(-4~-2) + 지난주(-1) + 이번주(0) + 앞으로4주(+1~+4) = 총 10개
@@ -478,13 +494,10 @@ function getWeekOptions() {
     const d = new Date(today); d.setDate(today.getDate()+offset*7);
     const sun = new Date(d); sun.setDate(d.getDate()-d.getDay());
     const mon = new Date(sun); mon.setDate(sun.getDate()+1);
-    const wed = new Date(sun); wed.setDate(sun.getDate()+3);
-    const m  = wed.getMonth()+1;
-    const wn = Math.ceil(wed.getDate()/7);
-    const yr = wed.getFullYear();
+    const info = weekInfoFromSun(sun);
     return {
-      key: `week_${yr}_${String(m).padStart(2,'0')}_w${wn}`,
-      label: `${m}월 ${wn}주차`,
+      key: info.key,
+      label: info.label,
       sun, mon,
       isCurrent: offset===0,
       isPast:    offset===-1
@@ -509,6 +522,11 @@ function escRaw(s){ return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').
 let weekOptions  = getWeekOptions();
 let selectedWeek = weekOptions[4]; // index 4 = 이번 주
 let allData = {}, currentDept = null, unsub = null, selectedDate = null;
+/* 주간 업무 캘린더 보기(1~3주): 마지막에 고른 값을 기억 */
+let calSpan = 1;
+try{ const v = parseInt(localStorage.getItem('_changhyun_calspan'),10); if(v>=1 && v<=3) calSpan = v; }catch(e){}
+let extraWeekData = {}; // 2·3번째 주 데이터 (allData와 분리: 덮어쓰기 방지)
+let unsubExtra = [];
 // 협의록 상태: 삭제된 항목 키 set, 결과 입력값
 let minRemovedCal    = new Set();
 let minRemovedNodate = new Set();
@@ -567,7 +585,35 @@ function subscribeData(){
     }
     if(document.getElementById('section-agora-nav') && document.getElementById('section-agora-nav').style.display !== 'none') renderAgoraNav();
   });
+  subscribeExtraWeeks();
 }
+/* 2주·3주 보기: 시작 주 다음 주들의 안건을 추가로 구독 */
+function subscribeExtraWeeks(){
+  unsubExtra.forEach(f=>{ try{ f(); }catch(e){} });
+  unsubExtra = [];
+  extraWeekData = {};
+  for(let i=1;i<calSpan;i++){
+    const sunW = new Date(selectedWeek.sun); sunW.setDate(sunW.getDate()+7*i);
+    const key = weekInfoFromSun(sunW).key;
+    unsubExtra.push(onValue(ref(db,`agendas/${key}`), snap => { extraWeekData[key] = snap.val()||{}; renderCalendar(); }));
+  }
+}
+window.setCalSpan = v => {
+  calSpan = Math.min(3, Math.max(1, parseInt(v,10)||1));
+  try{ localStorage.setItem('_changhyun_calspan', String(calSpan)); }catch(e){}
+  subscribeExtraWeeks();
+  renderCalendar();
+};
+// 인쇄 시 2주 이상이면 가로 용지로
+window.addEventListener('beforeprint', ()=>{
+  const daily = document.getElementById('section-daily');
+  const multi = daily && daily.style.display !== 'none' && calSpan > 1;
+  document.body.classList.toggle('cal-multi', !!multi);
+  let st = document.getElementById('printPageStyle');
+  if(multi){ if(!st){ st = document.createElement('style'); st.id='printPageStyle'; document.head.appendChild(st); } st.textContent='@page{size:A4 landscape;margin:8mm}'; }
+  else if(st){ st.remove(); }
+});
+window.addEventListener('afterprint', ()=>{ document.body.classList.remove('cal-multi'); const st=document.getElementById('printPageStyle'); if(st) st.remove(); });
 // 아고라 최상위 경로 구독 (주차 무관, 앱 시작 시 한 번)
 onValue(ref(db, 'agora'), snap => {
   agoraData = snap.val() || {};
@@ -575,6 +621,7 @@ onValue(ref(db, 'agora'), snap => {
   if(document.getElementById('overlay').classList.contains('open') && !currentDept) refreshAgoraList();
   if(document.getElementById('section-agora-nav') && document.getElementById('section-agora-nav').style.display !== 'none') renderAgoraNav();
 });
+document.getElementById('calSpanSel').value = String(calSpan);
 subscribeData();
 
 function renderAll(){ renderDeptGrid(); renderBoard(); renderCalendar(); }
@@ -643,22 +690,33 @@ function renderBoard(){
 /* ── 주간 캘린더 ── */
 function renderCalendar(){
   const el=document.getElementById('dailyContent');
-  const days=getCalDays(selectedWeek.sun);
   const today=new Date();
   const todayStr=`${today.getFullYear()}-${String(today.getMonth()+1).padStart(2,'0')}-${String(today.getDate()).padStart(2,'0')}`;
-  const byDate={}; days.forEach(d=>{byDate[d.dateKey]=[];});
-  DEPTS.forEach(dept=>{ getAgendaItems(dept.id).forEach(([,item])=>{ if(item.dateKey&&byDate[item.dateKey]!==undefined) byDate[item.dateKey].push({dept:dept.name,text:item.text,vip:isVip(dept.id)}); }); });
-  let html=`<div class="cal-wrap"><div class="cal-grid">`;
-  days.forEach(d=>{ const cls=d.dayIdx===0?'sun':d.dayIdx===6?'sat':'';
-    html+=`<div class="cal-head"><div class="cal-day-name ${cls}">${DAY_KO[d.dayIdx]}요일</div><div class="cal-date-num ${d.dateKey===todayStr?'today':cls}">${d.date.getDate()}</div></div>`; });
-  days.forEach(d=>{ const ev=byDate[d.dateKey]||[];
-    html+=`<div class="cal-cell">${ev.length?ev.map(e=>`<div class="cal-event ${e.vip?'vip':''}"><span class="ev-dept">${e.dept}</span><span class="ev-text">${esc(e.text)}</span></div>`).join(''):'<div class="cal-empty">-</div>'}</div>`; });
-  html+=`</div></div>`;
+  let html='';
+  for(let wi=0; wi<calSpan; wi++){
+    const sunW = new Date(selectedWeek.sun); sunW.setDate(sunW.getDate()+7*wi);
+    const info = weekInfoFromSun(sunW);
+    const wdata = wi===0 ? allData : (extraWeekData[info.key]||{});
+    const days = getCalDays(sunW);
+    const byDate={}; days.forEach(d=>{byDate[d.dateKey]=[];});
+    DEPTS.forEach(dept=>{ const dd=wdata[dept.id]; if(!dd) return;
+      Object.entries(dd).filter(([k])=>k!=='discusses').forEach(([,item])=>{ if(item.dateKey&&byDate[item.dateKey]!==undefined) byDate[item.dateKey].push({dept:dept.name,text:item.text,vip:isVip(dept.id)}); }); });
+    html+=`<div class="cal-week-block">`;
+    if(calSpan>1) html+=`<div class="cal-week-title">${info.label} · ${days[0].label} ~ ${days[6].label}</div>`;
+    html+=`<div class="cal-wrap"><div class="cal-grid">`;
+    days.forEach(d=>{ const cls=d.dayIdx===0?'sun':d.dayIdx===6?'sat':'';
+      html+=`<div class="cal-head"><div class="cal-day-name ${cls}">${DAY_KO[d.dayIdx]}요일</div><div class="cal-date-num ${d.dateKey===todayStr?'today':cls}">${d.date.getDate()}</div></div>`; });
+    days.forEach(d=>{ const ev=byDate[d.dateKey]||[];
+      html+=`<div class="cal-cell">${ev.length?ev.map(e=>`<div class="cal-event ${e.vip?'vip':''}"><span class="ev-dept">${e.dept}</span><span class="ev-text">${esc(e.text)}</span></div>`).join(''):'<div class="cal-empty">-</div>'}</div>`; });
+    html+=`</div></div></div>`;
+  }
+  /* 날짜 미지정 안건 · 건의/논의사항은 시작 주(첫 번째 주) 것만 아래에 표시 */
+  const baseNote = calSpan>1 ? ` (${selectedWeek.label} 기준)` : '';
   const noDate=[]; DEPTS.forEach(dept=>{ getAgendaItems(dept.id).forEach(([,item])=>{ if(!item.dateKey) noDate.push({dept:dept.name,text:item.text,vip:isVip(dept.id)}); }); });
-  if(noDate.length){ html+=`<div style="margin-top:20px"><div style="font-size:13px;font-weight:700;color:#888;margin-bottom:8px">📌 날짜 미지정 안건</div><table class="board-table"><thead><tr><th style="width:110px">부서</th><th>안건</th></tr></thead><tbody>`;
+  if(noDate.length){ html+=`<div style="margin-top:20px"><div style="font-size:13px;font-weight:700;color:#888;margin-bottom:8px">📌 날짜 미지정 안건${baseNote}</div><table class="board-table"><thead><tr><th style="width:110px">부서</th><th>안건</th></tr></thead><tbody>`;
     noDate.forEach(it=>html+=`<tr><td class="dept-label ${it.vip?'vip':''}">${it.dept}</td><td>${esc(it.text)}</td></tr>`); html+=`</tbody></table></div>`; }
   let ch='',cn=1,hc=false; DEPTS.forEach(d=>{ getDiscussItems(d.id).forEach(([,it])=>{ hc=true; const v=isVip(d.id); ch+=`<div class="discuss-row"><div class="discuss-num">${cn++}</div><div><div class="discuss-dept ${v?'vip':''}">${d.name}</div><div class="discuss-text">${esc(it.text)}</div></div></div>`; }); });
-  if(hc) html+=`<div style="margin-top:20px"><div class="discuss-section"><div class="discuss-section-title">💬 건의 및 논의사항</div>${ch}</div></div>`;
+  if(hc) html+=`<div style="margin-top:20px"><div class="discuss-section"><div class="discuss-section-title">💬 건의 및 논의사항${baseNote}</div>${ch}</div></div>`;
 
   el.innerHTML=html;
 }
