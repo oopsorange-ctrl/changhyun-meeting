@@ -217,6 +217,10 @@
   .date-picker { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; }
   .date-week-label { font-size: 12px; font-weight: 700; color: #1a56db; margin: 2px 0 6px 2px; }
   .date-picker.in-week { margin-bottom: 10px; }
+  .range-btn { border-color:#1a56db; color:#1a56db; }
+  .range-btn.on { background:#e8f0fe; font-weight:700; }
+  .date-summary { font-size:12px; color:#1a56db; margin:-4px 2px 10px; min-height:0; }
+  .item-group-tag { font-size:11px; color:#888; margin-left:4px; }
   .cal-weekend-note { font-size: 12px; color: #888; margin: 6px 2px 0; }
   .date-btn { padding: 6px 12px; border: 1px solid #e5e5e5; border-radius: 20px; font-size: 13px; cursor: pointer; background: #fff; color: #555; }
   .date-btn.selected { background: #1a56db; color: #fff; border-color: #1a56db; }
@@ -448,7 +452,7 @@
     </div>
   </div>
 
-<div class="version-bar"><span>🛠 v27 · 2026.12 · 창현고 업무 소통방 시스템 by NJ</span></div>
+<div class="version-bar"><span>🛠 v28 · 2026.12 · 창현고 업무 소통방 시스템 by NJ</span></div>
 
 <script type="module">
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
@@ -550,7 +554,7 @@ function escRaw(s){ return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').
 
 let weekOptions  = getWeekOptions();
 let selectedWeek = weekOptions[4]; // index 4 = 이번 주
-let allData = {}, currentDept = null, unsub = null, selectedDate = null;
+let allData = {}, currentDept = null, unsub = null, selectedDates = [], rangeMode = 0, rangeStart = null;
 /* 주간 업무 캘린더 보기(1~3주): 마지막에 고른 값을 기억 */
 let calSpan = 1;
 try{ const v = parseInt(localStorage.getItem('_changhyun_calspan'),10); if(v>=1 && v<=3) calSpan = v; }catch(e){}
@@ -1109,17 +1113,17 @@ window.delAgora=key=>window.deleteAgoraItem(key,'0'); /* 옛 경로 호환: 항�
 window.openDept=function(id){
   currentDept=DEPTS.find(d=>d.id===id);
   document.getElementById('modalTitle').textContent=currentDept.name+' 안건';
-  selectedDate=null; renderModalShell();
+  selectedDates=[]; rangeMode=0; rangeStart=null; renderModalShell();
   document.getElementById('overlay').classList.add('open');
 };
 function renderModalShell(){
-  const db2=`<div class="date-picker in-week"><button class="date-btn no-date selected" id="dbn-none" onclick="window.pickDate(null,null)">날짜 없음</button></div>`+
+  const db2=`<div class="date-picker in-week"><button class="date-btn no-date selected" id="dbn-none" onclick="window.pickDate(null,null)">날짜 없음</button><button class="date-btn range-btn" id="rangeBtn" onclick="window.toggleRange()">↔ 기간 선택</button></div><div class="date-summary" id="dateSummary"></div>`+
     getInputWeeks().map(w=>`<div class="date-week-label">${w.title}</div><div class="date-picker in-week">`+
       w.days.map(d=>`<button class="date-btn" id="dbn-${d.dateKey}" onclick="window.pickDate('${d.label}','${d.dateKey}')">${d.label}</button>`).join('')+`</div>`).join('');
 
   document.getElementById('modalBody').innerHTML=`<div class="modal-body">
     <p class="section-label">현재 안건 목록</p><div class="item-list" id="itemList"></div>
-    <p class="section-label">날짜 선택 (선택사항 · 월~금, 이번 주부터 3주)</p>${db2}
+    <p class="section-label">날짜 선택 (선택사항 · 여러 날짜 가능 · 월~금, 이번 주부터 3주)</p>${db2}
     <p class="section-label">새 안건 추가</p>
     <div class="input-row"><textarea id="newItemText" placeholder="안건 내용을 입력하세요"></textarea><button class="btn-add" onclick="window.addItem()">+ 추가</button></div>
     <hr class="section-divider">
@@ -1141,7 +1145,7 @@ function refreshItemList(){
       `<div class="date-picker in-week"><button class="de-btn no-date ${!dk?'selected':''}" onclick="window.setItemDate('${wk}','${key}',null,null)">날짜 없음</button></div>`;
     return `<div class="item-row"><span class="item-num">${i+1}.</span><div class="item-content">
       <div class="item-text">${esc(item.text)}</div>
-      <div class="item-date-row"><span class="item-date-chip ${!dl?'none':''}">${dl||'날짜 없음'}</span>
+      <div class="item-date-row"><span class="item-date-chip ${!dl?'none':''}">${dl||'날짜 없음'}</span>${item.groupId?'<span class="item-group-tag">묶음</span>':''}
       <button class="edit-date-btn" onclick="window.toggleDateEdit('${key}')">날짜 수정</button></div>
       <div class="date-edit-area" id="dedit-${key}">${de}</div></div>
       <button class="del-btn" onclick="window.delItem('${wk}','${key}')">×</button></div>`;
@@ -1153,7 +1157,32 @@ function refreshDiscussList(){
   if(!items.length){ el.innerHTML='<p style="font-size:13px;color:#aaa;margin-bottom:4px">아직 입력된 건의사항이 없습니다</p>'; return; }
   el.innerHTML=items.map(([k,it],i)=>`<div class="discuss-item-row"><span class="item-num">${i+1}.</span><span class="discuss-item-text">${esc(it.text)}</span><button class="del-btn" onclick="window.delDiscuss('${k}')">×</button></div>`).join('');
 }
-window.pickDate=(label,dateKey)=>{ selectedDate=dateKey?{label,dateKey}:null; document.querySelectorAll('.date-btn').forEach(b=>b.classList.remove('selected')); (dateKey?document.getElementById(`dbn-${dateKey}`):document.getElementById('dbn-none'))?.classList.add('selected'); };
+function syncDateBtns(){
+  document.querySelectorAll('.date-btn').forEach(b=>b.classList.remove('selected'));
+  if(!selectedDates.length) document.getElementById('dbn-none')?.classList.add('selected');
+  selectedDates.forEach(d=>document.getElementById(`dbn-${d.dateKey}`)?.classList.add('selected'));
+  const rb=document.getElementById('rangeBtn');
+  if(rb){ rb.classList.toggle('on',!!rangeMode); rb.textContent = rangeMode===1?'↔ 시작일을 누르세요':rangeMode===2?'↔ 끝나는 날을 누르세요':'↔ 기간 선택'; }
+  const sm=document.getElementById('dateSummary');
+  if(sm) sm.textContent = selectedDates.length ? `선택: ${selectedDates.map(d=>d.label).join(', ')} (${selectedDates.length}일)` : '';
+}
+window.toggleRange=()=>{ rangeMode = rangeMode?0:1; rangeStart=null; syncDateBtns(); };
+/* 날짜 버튼: 여러 날짜 토글. 기간 선택 모드면 시작~끝 사이 월~금을 한 번에 선택 */
+window.pickDate=(label,dateKey)=>{
+  if(!dateKey){ selectedDates=[]; rangeMode=0; rangeStart=null; syncDateBtns(); return; }
+  if(rangeMode){
+    if(rangeMode===1){ rangeStart=dateKey; rangeMode=2; if(!selectedDates.some(d=>d.dateKey===dateKey)) selectedDates.push({label,dateKey}); syncDateBtns(); return; }
+    const all=getInputWeeks().flatMap(w=>w.days);
+    let a=all.findIndex(d=>d.dateKey===rangeStart), b=all.findIndex(d=>d.dateKey===dateKey);
+    if(a>b){ const t=a;a=b;b=t; }
+    all.slice(a,b+1).forEach(d=>{ if(!selectedDates.some(x=>x.dateKey===d.dateKey)) selectedDates.push({label:d.label,dateKey:d.dateKey}); });
+    selectedDates.sort((x,y)=>x.dateKey<y.dateKey?-1:1);
+    rangeMode=0; rangeStart=null; syncDateBtns(); return;
+  }
+  const i=selectedDates.findIndex(d=>d.dateKey===dateKey);
+  if(i>=0) selectedDates.splice(i,1); else { selectedDates.push({label,dateKey}); selectedDates.sort((x,y)=>x.dateKey<y.dateKey?-1:1); }
+  syncDateBtns();
+};
 window.toggleDateEdit=key=>document.getElementById(`dedit-${key}`)?.classList.toggle('open');
 window.setItemDate=(wk,key,label,dateKey)=>{
   const entry=getDeptEntries(currentDept.id).find(e=>e.wk===wk&&e.key===key);
@@ -1165,8 +1194,26 @@ window.setItemDate=(wk,key,label,dateKey)=>{
   set(ref(db,`agendas/${target}/${currentDept.id}/${key}`),data).then(()=>remove(ref(db,`agendas/${wk}/${currentDept.id}/${key}`)));
 };
 
-window.addItem=()=>{ const t=(document.getElementById('newItemText').value||'').trim(); if(!t) return; const k=Date.now().toString(),data={text:t}; if(selectedDate){data.dateLabel=selectedDate.label;data.dateKey=selectedDate.dateKey;} set(ref(db,`agendas/${selectedDate?weekKeyOfDateKey(selectedDate.dateKey):selectedWeek.key}/${currentDept.id}/${k}`),data); document.getElementById('newItemText').value=''; selectedDate=null; document.querySelectorAll('.date-btn').forEach(b=>b.classList.remove('selected')); document.getElementById('dbn-none')?.classList.add('selected'); };
-window.delItem=(wk,key)=>{ if(key===undefined){ key=wk; wk=selectedWeek.key; } if(!confirm('삭제할까요?')) return; remove(ref(db,`agendas/${wk}/${currentDept.id}/${key}`)); };
+window.addItem=()=>{
+  const t=(document.getElementById('newItemText').value||'').trim(); if(!t) return;
+  const base=Date.now().toString();
+  if(!selectedDates.length){ set(ref(db,`agendas/${selectedWeek.key}/${currentDept.id}/${base}`),{text:t}); }
+  else selectedDates.forEach((d,i)=>{ /* 날짜마다 1개씩 복사 저장 (같은 groupId로 묶음 표시) */
+    const data={text:t,dateLabel:d.label,dateKey:d.dateKey}; if(selectedDates.length>1) data.groupId=base;
+    set(ref(db,`agendas/${weekKeyOfDateKey(d.dateKey)}/${currentDept.id}/${i?base+'_'+i:base}`),data); });
+  document.getElementById('newItemText').value=''; selectedDates=[]; rangeMode=0; rangeStart=null; syncDateBtns();
+};
+window.delItem=(wk,key)=>{
+  if(key===undefined){ key=wk; wk=selectedWeek.key; }
+  const me=getDeptEntries(currentDept.id).find(e=>e.wk===wk&&e.key===key);
+  const sib = me&&me.item.groupId ? getDeptEntries(currentDept.id).filter(e=>e.item.groupId===me.item.groupId) : [];
+  if(sib.length>1){
+    if(confirm(`같이 입력한 안건이 ${sib.length}일에 묶여 있습니다.\n\n[확인] 묶음 ${sib.length}개를 모두 삭제\n[취소] 이 날짜만 삭제할지 다시 묻기`)){
+      sib.forEach(e=>remove(ref(db,`agendas/${e.wk}/${currentDept.id}/${e.key}`))); return; }
+    if(!confirm('이 날짜의 안건만 삭제할까요?')) return;
+  } else if(!confirm('삭제할까요?')) return;
+  remove(ref(db,`agendas/${wk}/${currentDept.id}/${key}`));
+};
 window.addDiscuss=()=>{ const t=(document.getElementById('newDiscussText').value||'').trim(); if(!t) return; set(ref(db,`agendas/${selectedWeek.key}/${currentDept.id}/discusses/${Date.now()}`),{text:t}); document.getElementById('newDiscussText').value=''; };
 window.delDiscuss=key=>{ if(!confirm('삭제할까요?')) return; remove(ref(db,`agendas/${selectedWeek.key}/${currentDept.id}/discusses/${key}`)); };
 window.closeModal=()=>{ document.getElementById('overlay').classList.remove('open'); currentDept=null; };
